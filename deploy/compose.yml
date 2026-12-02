@@ -1,0 +1,17 @@
+services:
+  xfrpc:
+    image: ghcr.io/gitpetyr/xfrpc:${XFRPC_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "8443:8443"
+      - "127.0.0.1:7500:7500"
+      - "2222:2222"
+    volumes:
+      - ./config:/data
+    tmpfs:
+      - /tmp:size=8m,mode=1777

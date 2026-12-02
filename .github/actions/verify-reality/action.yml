@@ -1,0 +1,14 @@
+name: Verify REALITY interoperability
+description: Test generated configs and process supervision against pinned official Xray
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p .cache/xray
+        curl --fail --location --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o .cache/xray.zip
+        echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  .cache/xray.zip' | sha256sum -c -
+        unzip -oq .cache/xray.zip -d .cache/xray
+        chmod +x .cache/xray/xray
+        go build -o .cache/xfrpc ./cmd/xfrpc
+        python3 scripts/smoke_xray.py --binary .cache/xfrpc --xray .cache/xray/xray

@@ -1,0 +1,21 @@
+# Linux only. Place this file beside config/ and an executable static ./xray.
+# Generate config using `xfrpc init -dir config -host YOUR_SERVER`.
+# In server-reality.json set xray_binary=/usr/local/bin/xray.
+# In xray-server.json change inbound port 443 to 8443;
+# in the remote client's xray-client.json also change the vnext port to 8443.
+# Keep the web panel on 127.0.0.1:7500 and use SSH forwarding.
+# chown -R 65532:65532 config; chmod 755 xray
+# docker compose -f compose.reality.yml up -d
+services:
+  xfrpc:
+    image: ghcr.io/gitpetyr/xfrpc:${XFRPC_VERSION:-latest}
+    command: [server, -config, /data/server-reality.json]
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    volumes:
+      - ./config:/data
+      - ./xray:/usr/local/bin/xray:ro

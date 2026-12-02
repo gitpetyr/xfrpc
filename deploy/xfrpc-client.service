@@ -1,0 +1,19 @@
+[Unit]
+Description=XFRPC tunnel client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=xfrpc
+Group=xfrpc
+WorkingDirectory=/etc/xfrpc
+ExecStart=/usr/local/bin/xfrpc client -config /etc/xfrpc/client.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
