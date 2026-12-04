@@ -29,6 +29,14 @@ go.work.sum
 # env file
 .env
 
+# Local caches, generated credentials, build output
+.cache/
+dist/
+xfrpc-config/
+/config/
+/deploy/config/
+*.log
+
 # Editor/IDE
 # .idea/
 # .vscode/

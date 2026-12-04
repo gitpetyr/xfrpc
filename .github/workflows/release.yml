@@ -1,0 +1,138 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-prefixed tag to release
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Validate tag
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - run: go test -race ./...
+      - run: go vet ./...
+      - uses: ./.github/actions/verify-reality
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {os: linux, arch: amd64, go: '1.26.x', suffix: ''}
+          - {os: linux, arch: arm64, go: '1.26.x', suffix: ''}
+          - {os: linux, arch: arm, go: '1.26.x', suffix: ''}
+          - {os: windows, arch: amd64, go: '1.26.x', suffix: ''}
+          - {os: windows, arch: arm64, go: '1.26.x', suffix: ''}
+          - {os: darwin, arch: amd64, go: '1.26.x', suffix: ''}
+          - {os: darwin, arch: arm64, go: '1.26.x', suffix: ''}
+          - {os: windows, arch: amd64, go: '1.20.14', suffix: '-legacy'}
+          - {os: windows, arch: '386', go: '1.20.14', suffix: '-legacy'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Build archive
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          GOARM: '7'
+          CGO_ENABLED: '0'
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          name="xfrpc_${TAG}_${GOOS}_${GOARCH}${SUFFIX}"
+          mkdir -p "dist/$name"
+          ext=''; [ "$GOOS" != windows ] || ext='.exe'
+          go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "dist/$name/xfrpc$ext" ./cmd/xfrpc
+          cp README.md LICENSE THIRD_PARTY_NOTICES "dist/$name/"
+          cp -r deploy "dist/$name/"
+          cd dist
+          if [ "$GOOS" = windows ]; then zip -qr "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Publish release and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          cd dist
+          sha256sum *.zip *.tar.gz > SHA256SUMS
+          args=(); [[ "$TAG" != *-* ]] || args+=(--prerelease)
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${args[@]}"
+          fi
+          gh release upload "$TAG" ./* --clobber
+  container:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ github.event.inputs.tag || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.inputs.tag || github.ref_name }}
+          flavor: latest=auto
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ github.event.inputs.tag || github.ref_name }}

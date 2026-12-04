@@ -1,0 +1,21 @@
+[Unit]
+Description=XFRPC tunnel server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=xfrpc
+Group=xfrpc
+WorkingDirectory=/etc/xfrpc
+ExecStart=/usr/local/bin/xfrpc server -config /etc/xfrpc/server.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/xfrpc
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
