@@ -13,6 +13,7 @@ import (
 
 	"github.com/gitpetyr/xfrpc/internal/config"
 	"github.com/gitpetyr/xfrpc/internal/core"
+	"github.com/gitpetyr/xfrpc/internal/transport"
 	"github.com/gitpetyr/xfrpc/internal/wire"
 )
 
@@ -25,6 +26,11 @@ type Client struct {
 }
 
 func New(c config.Agent) (*Client, error) {
+	var e error
+	c, e = config.Resolve(c)
+	if e != nil {
+		return nil, e
+	}
 	if c.ID == "" || len(c.ID) > 128 || len(c.Token) < 32 || len(c.Token) > 256 {
 		return nil, fmt.Errorf("client ID and a token of at least 32 characters required")
 	}
@@ -32,7 +38,7 @@ func New(c config.Agent) (*Client, error) {
 		return nil, e
 	}
 	t := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: c.ServerName}
-	if c.SOCKS == "" {
+	if c.SOCKS == "" && c.Transport == nil {
 		if _, e := wire.UUID(c.UUID); e != nil {
 			return nil, e
 		}
@@ -47,6 +53,13 @@ func New(c config.Agent) (*Client, error) {
 			p := x509.NewCertPool()
 			if !p.AppendCertsFromPEM(b) {
 				return nil, fmt.Errorf("invalid CA PEM")
+			}
+			t.RootCAs = p
+		}
+		if c.CAPEM != "" {
+			p := x509.NewCertPool()
+			if !p.AppendCertsFromPEM([]byte(c.CAPEM)) {
+				return nil, fmt.Errorf("invalid enrollment CA")
 			}
 			t.RootCAs = p
 		}
@@ -104,6 +117,37 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 func (c *Client) Run(ctx context.Context) error {
+	if c.cfg.Transport != nil {
+		ln, e := net.Listen("tcp", "127.0.0.1:0")
+		if e != nil {
+			return e
+		}
+		socks := ln.Addr().String()
+		ln.Close()
+		x, e := transport.Client(*c.cfg.Transport, c.cfg.Server, socks, c.cfg.CAPEM)
+		if e != nil {
+			return e
+		}
+		f, e := os.CreateTemp("", "xfrpc-client-*.json")
+		if e != nil {
+			return e
+		}
+		path := f.Name()
+		f.Close()
+		defer os.Remove(path)
+		if e = config.Save(path, x); e != nil {
+			return e
+		}
+		c.cfg.XrayConfig = path
+		c.cfg.SOCKS = socks
+		c.cfg.Server = "127.0.0.1:1"
+		if c.cfg.XrayBinary == "" {
+			c.cfg.XrayBinary = "./xray"
+		}
+		if e = core.Check(ctx, c.cfg.XrayBinary, path); e != nil {
+			return e
+		}
+	}
 	stop, e := core.Start(ctx, c.cfg.XrayBinary, c.cfg.XrayConfig)
 	if e != nil {
 		return e
@@ -209,6 +253,10 @@ func (c *Client) session(ctx context.Context) error {
 }
 func (c *Client) forward(ctx context.Context, m wire.Message) error {
 	target, ok := c.cfg.Services[m.Service]
+	if c.cfg.Remote {
+		target = m.Target
+		ok = config.Target(target) == nil
+	}
 	if !ok {
 		return fmt.Errorf("service not allowed")
 	}

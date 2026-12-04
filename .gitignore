@@ -36,6 +36,7 @@ xfrpc-config/
 /config/
 /deploy/config/
 *.log
+__pycache__/
 
 # Editor/IDE
 # .idea/

@@ -12,3 +12,4 @@ runs:
         chmod +x .cache/xray/xray
         go build -o .cache/xfrpc ./cmd/xfrpc
         python3 scripts/smoke_xray.py --binary .cache/xfrpc --xray .cache/xray/xray
+        python3 scripts/smoke_managed.py --binary .cache/xfrpc --xray .cache/xray/xray

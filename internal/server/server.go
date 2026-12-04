@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -46,8 +47,11 @@ type Server struct {
 	bindings   map[string]*binding
 	handshakes chan struct{}
 	active     map[net.Conn]bool
+	owners     map[net.Conn]string
 	closed     bool
 	done       chan struct{}
+	ctx        context.Context
+	coreStop   func()
 }
 
 func New(c config.Server, path string) (*Server, error) {
@@ -59,7 +63,7 @@ func New(c config.Server, path string) (*Server, error) {
 			return nil, e
 		}
 	}
-	return &Server{cfg: c, path: path, sessions: map[string]*session{}, pending: map[string]*pending{}, bindings: map[string]*binding{}, handshakes: make(chan struct{}, 128), active: map[net.Conn]bool{}, done: make(chan struct{})}, nil
+	return &Server{cfg: c, path: path, sessions: map[string]*session{}, pending: map[string]*pending{}, bindings: map[string]*binding{}, handshakes: make(chan struct{}, 128), active: map[net.Conn]bool{}, owners: map[net.Conn]string{}, done: make(chan struct{})}, nil
 }
 func (s *Server) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -67,12 +71,33 @@ func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
 	s.mu.Lock()
 	cfg := s.cfg
+	s.ctx = ctx
 	s.mu.Unlock()
+	if len(cfg.Transports) > 0 {
+		path, e := s.xrayFile(ctx, cfg)
+		if e != nil {
+			return e
+		}
+		cfg.XrayConfig = path
+		s.mu.Lock()
+		s.cfg.XrayConfig = path
+		s.mu.Unlock()
+		defer os.Remove(path)
+	}
 	stop, e := core.Start(ctx, cfg.XrayBinary, cfg.XrayConfig)
 	if e != nil {
 		return e
 	}
-	defer stop()
+	s.mu.Lock()
+	s.coreStop = stop
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.coreStop != nil {
+			s.coreStop()
+		}
+	}()
 	cert, e := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
 	if e != nil {
 		return e
@@ -82,6 +107,27 @@ func (s *Server) Run(ctx context.Context) error {
 		return e
 	}
 	defer ln.Close()
+	if cfg.BridgeListen != "" && cfg.BridgeListen != cfg.Listen {
+		bridge, e := net.Listen("tcp", cfg.BridgeListen)
+		if e != nil {
+			return e
+		}
+		defer bridge.Close()
+		go func() {
+			for {
+				c, e := bridge.Accept()
+				if e != nil {
+					return
+				}
+				select {
+				case s.handshakes <- struct{}{}:
+					go s.accept(c, true)
+				default:
+					c.Close()
+				}
+			}
+		}()
+	}
 	if !cfg.Plain {
 		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	}
@@ -140,7 +186,7 @@ func (s *Server) Close() {
 		c.Close()
 	}
 }
-func (s *Server) accept(c net.Conn) {
+func (s *Server) accept(c net.Conn, raw ...bool) {
 	limited := true
 	defer func() {
 		if limited {
@@ -155,8 +201,11 @@ func (s *Server) accept(c net.Conn) {
 	}
 	s.active[c] = true
 	plain, uuid := s.cfg.Plain, s.cfg.UUID
+	if len(raw) > 0 && raw[0] {
+		plain = true
+	}
 	s.mu.Unlock()
-	defer func() { c.Close(); s.mu.Lock(); delete(s.active, c); s.mu.Unlock() }()
+	defer func() { c.Close(); s.mu.Lock(); delete(s.active, c); delete(s.owners, c); s.mu.Unlock() }()
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	if !plain {
 		if e := wire.VLESSServer(c, uuid); e != nil {
@@ -173,6 +222,9 @@ func (s *Server) accept(c net.Conn) {
 		if a.ID == m.ID && wire.Equal(a.Token, m.Token) {
 			valid = true
 		}
+	}
+	if valid {
+		s.owners[c] = m.ID
 	}
 	s.mu.Unlock()
 	if !valid {
@@ -319,6 +371,7 @@ func (s *Server) listen(b *binding) {
 		select {
 		case ss.slots <- struct{}{}:
 			s.active[c] = true
+			s.owners[c] = r.Client
 			s.mu.Unlock()
 			go s.forward(c, r, ss)
 		default:
@@ -328,7 +381,14 @@ func (s *Server) listen(b *binding) {
 	}
 }
 func (s *Server) forward(c net.Conn, r config.Rule, ss *session) {
-	defer func() { <-ss.slots; c.Close(); s.mu.Lock(); delete(s.active, c); s.mu.Unlock() }()
+	defer func() {
+		<-ss.slots
+		c.Close()
+		s.mu.Lock()
+		delete(s.active, c)
+		delete(s.owners, c)
+		s.mu.Unlock()
+	}()
 	ticket := wire.Random()
 	p := &pending{client: r.Client, session: ss, conn: make(chan net.Conn, 1), done: make(chan struct{})}
 	defer close(p.done)
@@ -336,7 +396,7 @@ func (s *Server) forward(c net.Conn, r config.Rule, ss *session) {
 	s.pending[ticket] = p
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.pending, ticket); s.mu.Unlock() }()
-	if ss.send(wire.Message{Type: "open", Ticket: ticket, Service: r.Service}) != nil {
+	if ss.send(wire.Message{Type: "open", Ticket: ticket, Service: r.Service, Target: r.Target}) != nil {
 		return
 	}
 	timer := time.NewTimer(20 * time.Second)

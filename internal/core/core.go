@@ -9,6 +9,18 @@ import (
 	"time"
 )
 
+func Check(parent context.Context, binary, path string) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "run", "-test", "-config", path)
+	hide(cmd)
+	b, e := cmd.CombinedOutput()
+	if e != nil {
+		return fmt.Errorf("Xray configuration check failed: %w: %s", e, b)
+	}
+	return nil
+}
+
 // Start supervises Xray, restarting it after failures until stop or parent cancellation.
 func Start(parent context.Context, binary, config string) (func(), error) {
 	if binary == "" && config == "" {

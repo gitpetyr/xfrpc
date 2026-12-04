@@ -19,6 +19,7 @@ type Message struct {
 	Token   string `json:"token,omitempty"`
 	Ticket  string `json:"ticket,omitempty"`
 	Service string `json:"service,omitempty"`
+	Target  string `json:"target,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 

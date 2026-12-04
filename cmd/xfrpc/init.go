@@ -60,17 +60,29 @@ func initialize(dir, host, realityTarget string) error {
 	uuid := raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
 	token := wire.Random()
 	s := config.Server{Listen: "0.0.0.0:8443", Web: "127.0.0.1:7500", AdminToken: wire.Random(), UUID: uuid, Cert: "server.crt", Key: "server.key", Clients: []config.Client{{ID: "home", Token: token}}, Rules: []config.Rule{{Name: "ssh", Client: "home", Listen: "127.0.0.1:2222", Service: "ssh"}}}
+	s.PublicAddress = net.JoinHostPort(host, "8443")
+	s.BridgeListen = "127.0.0.1:7001"
+	s.Rules[0].Service = ""
+	s.Rules[0].Target = "127.0.0.1:22"
 	c := config.Agent{Server: net.JoinHostPort(host, "8443"), ID: "home", Token: token, UUID: uuid, ServerName: host, CA: "server.crt", Services: map[string]string{"ssh": "127.0.0.1:22"}}
 	if e = config.Save(filepath.Join(dir, "server.json"), s); e != nil {
 		return e
 	}
-	if e = config.Save(filepath.Join(dir, "client.json"), c); e != nil {
+	ca, e := os.ReadFile(filepath.Join(dir, "server.crt"))
+	if e != nil {
+		return e
+	}
+	enrollment, e := config.EncodeEnrollment(config.Enrollment{ID: "home", Secret: token, UUID: uuid, CA: string(ca), ServerName: host, Protocol: "vless-tls"})
+	if e != nil {
+		return e
+	}
+	if e = config.Save(filepath.Join(dir, "client.json"), map[string]string{"server": c.Server, "protocol": "vless-tls", "token": enrollment}); e != nil {
 		return e
 	}
 	if e = realityConfigs(dir, host, realityTarget, s, c); e != nil {
 		return e
 	}
-	fmt.Printf("Created %s\nPanel: https://127.0.0.1:7500 (certificate hostname: %s)\nAdmin token is in server.json. Copy only client.json and server.crt to the client.\n", dir, host)
+	fmt.Printf("Created %s\nPanel: https://127.0.0.1:7500 (certificate hostname: %s)\nAdmin token is in server.json. Copy only client.json to the client; manage targets in Web.\n", dir, host)
 	return nil
 }
 
@@ -91,6 +103,12 @@ func realityConfigs(dir, host, realityTarget string, s config.Server, c config.A
 	xs := map[string]interface{}{"log": map[string]string{"loglevel": "warning"}, "inbounds": []interface{}{inbound}, "outbounds": []interface{}{map[string]interface{}{"protocol": "freedom", "settings": map[string]interface{}{"redirect": "127.0.0.1:7000", "finalRules": []interface{}{map[string]interface{}{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": "7000"}, map[string]interface{}{"action": "block"}}}}}}
 	xc := map[string]interface{}{"log": map[string]string{"loglevel": "warning"}, "inbounds": []interface{}{map[string]interface{}{"listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": map[string]interface{}{"auth": "noauth", "udp": false}}}, "outbounds": []interface{}{map[string]interface{}{"protocol": "vless", "settings": map[string]interface{}{"vnext": []interface{}{map[string]interface{}{"address": host, "port": 443, "users": []interface{}{map[string]interface{}{"id": s.UUID, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": map[string]interface{}{"network": "tcp", "security": "reality", "realitySettings": map[string]interface{}{"show": false, "fingerprint": "chrome", "serverName": targetHost, "password": public, "shortId": short}}}}}
 	s.Listen = "127.0.0.1:7000"
+	s.Rules = append([]config.Rule{}, s.Rules...)
+	for i := range s.Rules {
+		s.Rules[i].Target = ""
+		s.Rules[i].Service = "ssh"
+	}
+	s.BridgeListen = ""
 	s.Plain = true
 	s.XrayBinary = "./xray"
 	s.XrayConfig = "xray-server.json"
